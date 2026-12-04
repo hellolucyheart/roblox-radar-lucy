@@ -29,11 +29,18 @@ per-case cap.
    first-week average). The binned log-likelihood ratios were fitted on
    the kit's 12 public practice snapshots (2,325 eligible games,
    68 breakouts) with Laplace smoothing.
-2. **Read the kind of week off the platform itself.** The median
-   log-growth slope of the established games (25,000+ visits) tells
-   whether the week is viral (drifting up), normal (flat), quiet
-   (drifting down), or a week where nothing broke out (drifting down
-   hardest). The kind sets both the prior odds and how many games to
+2. **Read the kind of week off the platform itself, in two
+   dimensions.** The median log-growth slope of the established games
+   (25,000+ visits) plus the breadth of that growth — the fraction of
+   established games with a positive slope — tell whether the week is
+   viral (drifting up), normal (flat and broad), quiet (drifting down
+   or flat-but-narrow), or a week where nothing broke out (drifting
+   down hardest). The breadth check matters: practice snapshot p02 is
+   a quiet week whose median slope (-0.0031) looks normal, but only
+   42.7% of its established games grew at all (true normal weeks:
+   48.7–56.7%), so the median-only rule listed 6 games and failed it
+   in leave-one-out (0.303); the two-dimensional rule lists 3 and
+   scores 0.4693. The kind sets both the prior odds and how many games to
    list: viral 10, normal 6, quiet 3, nothing broke out 0 — an empty
    list is the only passing answer when nothing broke out.
 3. **Short lists in quiet weeks, full lists in viral weeks.** The
@@ -45,9 +52,12 @@ per-case cap.
 ## Local check
 
 On the kit's 13 public examples (the brief's example plus 12 practice
-snapshots), leave-one-snapshot-out validation scores 7.94 of 12 with
-11 of 12 practice cases passing the 0.4 bar; the fitted entry passes
-all 13 in-sample (8.38 of 12 on practice). Verified with the kit's own
+snapshots), the fitted entry passes all 13 in-sample (8.42 of 12 on
+practice, up from 8.38 before the breadth fix; p02 improved 0.4329 →
+0.4693 and no other case changed). Leave-one-snapshot-out validation
+with a consistently refit table scores 7.76 of 12, up from 7.71, with
+11 of 12 practice cases passing the 0.4 bar; the p02 leave-one-out
+failure is fixed by the shorter quiet list. Verified with the kit's own
 checker:
 
 ```sh

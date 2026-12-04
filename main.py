@@ -15,13 +15,25 @@ breakouts and 30-day outcomes are public):
     new-launch interactions. The binned log-likelihood ratios were
     fitted on the 12 practice snapshots (2,325 eligible games,
     68 breakouts) with Laplace smoothing.
-  * The kind of week is read off the platform itself: the median
-    log-growth slope of the established games (25,000+ visits).
-    Viral weeks drift up, normal weeks are flat, quiet weeks drift
-    down, and weeks where nothing broke out drift down hardest.
-    The week kind sets both the prior odds and how many games to
-    list: viral 10, normal 6, quiet 3, nothing broke out 0 (empty
-    list, which is the only passing answer then).
+  * The kind of week is read off the platform itself, in TWO
+    dimensions: the median log-growth slope of the established games
+    (25,000+ visits) AND the breadth of that growth -- the fraction
+    of established games whose log-growth slope is positive. A
+    one-dimensional median alone misreads a week whose median is
+    almost flat but whose growth is narrow: practice snapshot p02
+    (a quiet week, 2 breakouts) has median slope -0.0031, inside
+    the "normal" band, so the old rule listed 6 games and scored
+    0.4329 in-sample (0.303 leave-one-out, a fail); its breadth is
+    only 0.427, below every true normal week (0.487-0.567) and far
+    above the nothing-broke-out weeks (0.136-0.148). So a week only
+    counts as normal when the median is flat AND the breadth is
+    wide (>= 0.46, near the middle of the 0.427-0.487 gap); a flat-median, narrow-breadth week is quiet.
+    Viral weeks drift up, normal weeks are flat and broad, quiet
+    weeks drift down or stay narrow, and weeks where nothing broke
+    out drift down hardest. The week kind sets both the prior odds
+    and how many games to list: viral 10, normal 6, quiet 3,
+    nothing broke out 0 (empty list, which is the only passing
+    answer then).
   * The score formula rewards correct picks placed high and punishes
     extra wrong picks, so short confident lists win in quiet weeks
     while viral weeks take the full 10.
@@ -94,6 +106,16 @@ _KIND_LOGODDS = {
 
 # How many games to list per kind of week.
 _KIND_K = {"viral": 10, "normal": 6, "quiet": 3, "none": 0}
+
+# Breadth bar for a "normal" week: the fraction of established games
+# with a positive log-growth slope must reach this, on top of a flat
+# median slope. Measured on the 12 practice snapshots: quiet weeks
+# 0.278-0.427, normal weeks 0.487-0.567, nothing-broke-out weeks
+# 0.136-0.148. Any bar inside the quiet/normal gap (0.427-0.487)
+# classifies all 12 practice weeks identically; 0.46 sits nearest
+# the gap midpoint (0.457), maximising the worst-case margin
+# (0.027 to the nearest normal week, 0.033 to the nearest quiet one).
+_BREADTH_NORMAL = 0.46
 
 
 def _bin(value, edges):
@@ -209,11 +231,20 @@ def _bins(f):
     return keys
 
 
-def _week_kind(plat_slope):
-    """Kind of week from the platform's median growth slope."""
+def _week_kind(plat_slope, breadth):
+    """Kind of week from the platform's median growth slope and breadth.
+
+    ``breadth`` is the fraction of established games (25,000+ visits)
+    with a positive log-growth slope. The median alone cannot tell a
+    flat-but-narrow week from a flat-and-broad one: p02's median
+    (-0.0031) looks normal, but only 42.7% of its established games
+    grew at all, so it is quiet. A week is normal only when the
+    median is flat AND growth is broad; otherwise the median bands
+    apply unchanged (viral >= 0.02, quiet >= -0.018, none below).
+    """
     if plat_slope >= 0.02:
         return "viral"
-    if plat_slope >= -0.005:
+    if plat_slope >= -0.005 and breadth >= _BREADTH_NORMAL:
         return "normal"
     if plat_slope >= -0.018:
         return "quiet"
@@ -222,14 +253,20 @@ def _week_kind(plat_slope):
 
 def rank_snapshot(snapshot):
     games = snapshot.get("games") or []
-    # Platform slope: median log-growth of the established games.
+    # Platform slope and breadth: median log-growth of the established
+    # games, plus the fraction of them growing at all.
     est_slopes = [
         _log_slope([int(v) for v in g.get("daily_visits") or [0]])
         for g in games
         if int(g.get("visits") or 0) >= 25000
     ]
     plat = statistics.median(est_slopes) if est_slopes else 0.0
-    kind = _week_kind(plat)
+    breadth = (
+        sum(1 for s in est_slopes if s > 0.0) / len(est_slopes)
+        if est_slopes
+        else 0.0
+    )
+    kind = _week_kind(plat, breadth)
     k = _KIND_K[kind]
     if k == 0:
         return []
