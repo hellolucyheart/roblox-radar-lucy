@@ -16,22 +16,23 @@ breakouts and 30-day outcomes are public):
     fitted on the 12 practice snapshots (2,325 eligible games,
     68 breakouts) with Laplace smoothing.
   * The kind of week is read off the platform itself, in TWO
-    dimensions: the median log-growth slope of the established games
-    (25,000+ visits) AND the breadth of that growth -- the fraction
-    of established games whose log-growth slope is positive. A
-    one-dimensional median alone misreads a week whose median is
-    almost flat but whose growth is narrow: practice snapshot p02
-    (a quiet week, 2 breakouts) has median slope -0.0031, inside
-    the "normal" band, so the old rule listed 6 games and scored
-    0.4329 in-sample (0.303 leave-one-out, a fail); its breadth is
-    only 0.427, below every true normal week (0.487-0.567) and far
-    above the nothing-broke-out weeks (0.136-0.148). So a week only
-    counts as normal when the median is flat AND the breadth is
-    wide (>= 0.46, near the middle of the 0.427-0.487 gap); a flat-median, narrow-breadth week is quiet.
-    Viral weeks drift up, normal weeks are flat and broad, quiet
-    weeks drift down or stay narrow, and weeks where nothing broke
-    out drift down hardest. The week kind sets both the prior odds
-    and how many games to list: viral 10, normal 6, quiet 3,
+    dimensions, by _week_stats(): the median log-growth slope of the
+    established games (25,000+ visits) AND the breadth of that
+    growth -- the fraction of established games whose log-growth
+    slope is positive. A one-dimensional median alone misreads a
+    week whose median is almost flat but whose growth is narrow:
+    practice snapshot p02 (a quiet week, 2 breakouts) has median
+    slope -0.0031, inside the "normal" band, so the old rule listed
+    6 games and scored 0.4329 in-sample (0.303 leave-one-out, a
+    fail); its breadth is only 0.427, below every true normal week
+    (0.487-0.567) and far above the nothing-broke-out weeks
+    (0.136-0.148). So a week only counts as normal when the median
+    is flat AND the breadth is wide (>= 0.46, near the middle of
+    the 0.427-0.487 gap); a flat-median, narrow-breadth week is
+    quiet. Viral weeks drift up, normal weeks are flat and broad,
+    quiet weeks drift down or stay narrow, and weeks where nothing
+    broke out drift down hardest. The week kind sets both the prior
+    odds and how many games to list: viral 10, normal 6, quiet 3,
     nothing broke out 0 (empty list, which is the only passing
     answer then).
   * The score formula rewards correct picks placed high and punishes
@@ -117,8 +118,41 @@ _KIND_K = {"viral": 10, "normal": 6, "quiet": 3, "none": 0}
 # (0.027 to the nearest normal week, 0.033 to the nearest quiet one).
 _BREADTH_NORMAL = 0.46
 
+# Bin edges per feature, in the order the fitted table expects them.
+# Each entry is (table name, feature key, bin edges, whether to bin
+# exp(value) instead of the value itself); "isnew" has no edges
+# because it is already 0/1. The three interaction features pair the
+# is_new flag with a second binned value and are listed separately.
+_BIN_SPECS = [
+    ("need_last", "lnl", [1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 10.0, 20.0], True),
+    ("rel", "rel", [0.02, 0.06, 0.10, 0.14, 0.18, 0.22, 0.28, 0.4], False),
+    ("s7", "s7", [0.1, 0.3, 0.7, 1.0, 1.3], False),
+    ("lm7", "lm7", [4.6, 5.7, 6.4, 7.1, 7.8], False),
+    ("favr", "favr", [0.03, 0.05, 0.07, 0.09, 0.13], False),
+    ("sess", "sess", [0.4, 0.65, 0.9, 1.25], False),
+    ("lr3", "lr3", [0.0, 0.3, 0.6, 1.0], False),
+    ("fade", "fade", [0.8, 1.0, 1.3, 1.7], False),
+    ("isnew", "isnew", None, False),
+    ("ldsr", "ldsr", [1.0, 2.0, 3.0, 4.0], False),
+    ("lspike", "lspike", [0.5, 1.0, 1.5], False),
+    ("cons", "cons", [0.3, 0.6, 0.85], False),
+    ("lastm7", "lm", [-0.2, 0.2, 0.5, 0.9], False),
+    ("r2", "r2", [0.3, 0.6, 0.8, 0.9], False),
+    ("accel", "accel", [-0.05, 0.05, 0.2, 0.5, 1.0], False),
+    ("vpm", "vpm", [1.0, 2.0, 3.0, 4.0], False),
+]
+
+# Interaction features: (table name, feature holding the binned value,
+# bin edges). Their table keys are "name|is_new,bin".
+_INTERACTION_SPECS = [
+    ("new_last", "last", [100, 300, 600, 1200]),
+    ("new_favr", "favr", [0.03, 0.06, 0.09]),
+    ("new_sess", "sess", [0.65, 0.9, 1.25]),
+]
+
 
 def _bin(value, edges):
+    """First index whose edge the value is below; len(edges) if none."""
     for i, edge in enumerate(edges):
         if value < edge:
             return i
@@ -139,41 +173,93 @@ def _log_slope(daily):
     return sum((x - mx) * (y - my) for x, y in zip(range(n), ys)) / den
 
 
+def _log_fit(daily):
+    """(slope, R^2) of log1p(daily visits) against day index.
+
+    Same least-squares fit as _log_slope, extended with the
+    coefficient of determination so _features needs one pass.
+    """
+    n = len(daily)
+    ys = [math.log1p(v) for v in daily]
+    mx = (n - 1) / 2.0
+    my = sum(ys) / n
+    den = sum((x - mx) ** 2 for x in range(n))
+    slope = (
+        sum((x - mx) * (y - my) for x, y in zip(range(n), ys)) / den
+        if den
+        else 0.0
+    )
+    ss_tot = sum((y - my) ** 2 for y in ys)
+    ss_res = sum(
+        (y - (my + slope * (x - mx))) ** 2 for x, y in zip(range(n), ys)
+    )
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+    return slope, r2
+
+
+def _week_stats(games):
+    """Platform read: (median slope, breadth) of the established games.
+
+    Established games are the ones with 25,000+ visits. The median
+    slope is the platform's drift; the breadth is the fraction of
+    those games whose log-growth slope is positive. Both feed
+    _week_kind; with no established games the week reads as flat
+    and narrow (median 0.0, breadth 0.0), i.e. quiet.
+    """
+    slopes = [
+        _log_slope([int(v) for v in g.get("daily_visits") or [0]])
+        for g in games
+        if int(g.get("visits") or 0) >= 25000
+    ]
+    if not slopes:
+        return 0.0, 0.0
+    median = statistics.median(slopes)
+    breadth = sum(1 for s in slopes if s > 0.0) / len(slopes)
+    return median, breadth
+
+
 def _features(game, plat_slope):
     """Per-game features; mirrors the fitted model's definitions."""
     d = [int(v) for v in game.get("daily_visits") or [0]]
     n = len(d)
     visits = int(game.get("visits") or 0)
     favorites = int(game.get("favorites") or 0)
+
+    # Window means: last 7 days, first 7 days, last 3, previous 3.
     m7 = sum(d[-7:]) / min(7, n)
     mfirst = sum(d[:7]) / min(7, n)
     last3 = sum(d[-3:]) / min(3, n)
     prev3 = sum(d[-6:-3]) / min(3, max(1, n - 3)) if n >= 4 else mfirst
-    slope = _log_slope(d)
+
+    # Trend: full-history fit (slope + R^2) and last-7-day slope.
+    slope, r2 = _log_fit(d)
     slope7 = _log_slope(d[-7:])
-    ys = [math.log1p(v) for v in d]
-    my = sum(ys) / n
-    mx = (n - 1) / 2.0
-    ss_tot = sum((y - my) ** 2 for y in ys)
-    ss_res = sum((y - (my + slope * (x - mx))) ** 2 for x, y in zip(range(n), ys))
-    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+
+    # Spike/fade: peak vs median, and last-3-days vs pre-spike peak.
     med = statistics.median(d)
     spike = (max(d) / med) if med > 0 else 0.0
     peak_early = max(d[:-3]) if n > 3 else max(d)
     fade = (last3 / peak_early) if peak_early > 0 else 1.0
+
+    # Need: daily pace still required to reach 100k in 30 days.
     need = (100000 - visits) / 30.0
+    last = d[-1]
+
+    # New-launch flag: at least 5 leading zero days.
     zeros = 0
     for v in d:
         if v == 0:
             zeros += 1
         else:
             break
+
+    # Consistency: share of the last 7 days above the first-week mean.
     cons = (
         sum(1 for v in d[-7:] if v > mfirst) / max(1, min(7, n))
         if mfirst > 0
         else 0.0
     )
-    last = d[-1]
+
     return {
         "rel": slope - plat_slope,
         "s7": min(max(slope7, -0.2), 1.5),
@@ -204,30 +290,25 @@ def _features(game, plat_slope):
 
 
 def _bins(f):
-    """Bin each feature exactly as the fitted table expects."""
-    nl = math.exp(f["lnl"])
+    """Table keys for a game's features, exactly as fitted.
+
+    "need_last" bins exp(lnl) -- the ratio of the pace still needed
+    to the last day's visits -- while the other plain features bin
+    their own value; "isnew" is already 0/1. Interaction keys pair
+    the is_new flag with a second binned value.
+    """
+    keys = []
+    for name, field, edges, use_exp in _BIN_SPECS:
+        if edges is None:
+            keys.append("%s|%d" % (name, f[field]))
+        else:
+            value = math.exp(f[field]) if use_exp else f[field]
+            keys.append("%s|%d" % (name, _bin(value, edges)))
     isnew = f["isnew"]
-    keys = [
-        "need_last|%d" % _bin(nl, [1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 10.0, 20.0]),
-        "rel|%d" % _bin(f["rel"], [0.02, 0.06, 0.10, 0.14, 0.18, 0.22, 0.28, 0.4]),
-        "s7|%d" % _bin(f["s7"], [0.1, 0.3, 0.7, 1.0, 1.3]),
-        "lm7|%d" % _bin(f["lm7"], [4.6, 5.7, 6.4, 7.1, 7.8]),
-        "favr|%d" % _bin(f["favr"], [0.03, 0.05, 0.07, 0.09, 0.13]),
-        "sess|%d" % _bin(f["sess"], [0.4, 0.65, 0.9, 1.25]),
-        "lr3|%d" % _bin(f["lr3"], [0.0, 0.3, 0.6, 1.0]),
-        "fade|%d" % _bin(f["fade"], [0.8, 1.0, 1.3, 1.7]),
-        "isnew|%d" % isnew,
-        "ldsr|%d" % _bin(f["ldsr"], [1.0, 2.0, 3.0, 4.0]),
-        "lspike|%d" % _bin(f["lspike"], [0.5, 1.0, 1.5]),
-        "cons|%d" % _bin(f["cons"], [0.3, 0.6, 0.85]),
-        "lastm7|%d" % _bin(f["lm"], [-0.2, 0.2, 0.5, 0.9]),
-        "r2|%d" % _bin(f["r2"], [0.3, 0.6, 0.8, 0.9]),
-        "accel|%d" % _bin(f["accel"], [-0.05, 0.05, 0.2, 0.5, 1.0]),
-        "vpm|%d" % _bin(f["vpm"], [1.0, 2.0, 3.0, 4.0]),
-        "new_last|%d,%d" % (isnew, _bin(f["last"], [100, 300, 600, 1200])),
-        "new_favr|%d,%d" % (isnew, _bin(f["favr"], [0.03, 0.06, 0.09])),
-        "new_sess|%d,%d" % (isnew, _bin(f["sess"], [0.65, 0.9, 1.25])),
-    ]
+    for name, field, edges in _INTERACTION_SPECS:
+        keys.append(
+            "%s|%d,%d" % (name, isnew, _bin(f[field], edges))
+        )
     return keys
 
 
@@ -252,20 +333,9 @@ def _week_kind(plat_slope, breadth):
 
 
 def rank_snapshot(snapshot):
+    """Rank a snapshot's eligible games, likeliest breakout first."""
     games = snapshot.get("games") or []
-    # Platform slope and breadth: median log-growth of the established
-    # games, plus the fraction of them growing at all.
-    est_slopes = [
-        _log_slope([int(v) for v in g.get("daily_visits") or [0]])
-        for g in games
-        if int(g.get("visits") or 0) >= 25000
-    ]
-    plat = statistics.median(est_slopes) if est_slopes else 0.0
-    breadth = (
-        sum(1 for s in est_slopes if s > 0.0) / len(est_slopes)
-        if est_slopes
-        else 0.0
-    )
+    plat, breadth = _week_stats(games)
     kind = _week_kind(plat, breadth)
     k = _KIND_K[kind]
     if k == 0:

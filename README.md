@@ -28,11 +28,15 @@ per-case cap.
    zero, so they are scored on their launch curve, not on a meaningless
    first-week average). The binned log-likelihood ratios were fitted on
    the kit's 12 public practice snapshots (2,325 eligible games,
-   68 breakouts) with Laplace smoothing.
+   68 breakouts) with Laplace smoothing. In the code the bins live in
+   one table (`_BIN_SPECS`, plus the three new-launch interactions in
+   `_INTERACTION_SPECS`), `_log_fit()` returns a game's log-growth
+   slope and R² in a single least-squares pass, and `_features()`
+   turns a game's 14 daily counts into the binned values.
 2. **Read the kind of week off the platform itself, in two
-   dimensions.** The median log-growth slope of the established games
-   (25,000+ visits) plus the breadth of that growth — the fraction of
-   established games with a positive slope — tell whether the week is
+   dimensions.** `_week_stats()` returns the median log-growth slope
+   of the established games (25,000+ visits) plus the breadth of that
+   growth — the fraction of established games with a positive slope — tell whether the week is
    viral (drifting up), normal (flat and broad), quiet (drifting down
    or flat-but-narrow), or a week where nothing broke out (drifting
    down hardest). The breadth check matters: practice snapshot p02 is
